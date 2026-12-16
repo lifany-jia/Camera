@@ -1,0 +1,33 @@
+name: SharedPreview
+targets:
+  SharedPreview:
+    type: application
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources:
+      - path: ../../Camera
+        excludes:
+          - Info.plist # 主工程专用，本工程使用本目录的 Info.plist
+          - GuideV3Kernels.c
+      - path: ../../Camera/GuideV3Kernels.c
+        compilerFlags: -O2
+      - Share.swift
+      - Frames.swift
+      - Geometry.swift
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: 双机取景
+        NSCameraUsageDescription: 摄影师使用后置相机取景和拍照。
+        NSPhotoLibraryAddUsageDescription: 将摄影师拍摄的照片保存到本机相册。
+        NSLocalNetworkUsageDescription: 查找附近的另一台手机，核对号码后共享取景画面。
+        NSBonjourServices: ['_pose-view._tcp', '_pose-view._udp']
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.compositionguide.SharedPreview
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SHARED_PREVIEW"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: '1'
+        SWIFT_VERSION: '5.0'

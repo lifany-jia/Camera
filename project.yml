@@ -1,0 +1,33 @@
+name: Camera
+targets:
+  Camera:
+    type: application
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources:
+      - path: Camera
+        excludes: [GuideV3Kernels.c]
+      - path: Camera/GuideV3Kernels.c
+        compilerFlags: -O2
+      - Tools/SharedPreview/Share.swift
+      - Tools/SharedPreview/Frames.swift
+      - Tools/SharedPreview/Geometry.swift
+    # Xcode 自动生成 Info.plist 不支持 INFOPLIST_KEY_NSBonjourServices，必须写在实体 Info.plist 中，
+    # 否则 iOS 14+ 拒绝 MultipeerConnectivity 搜索和广播。构建时与 INFOPLIST_KEY_* 合并。
+    info:
+      path: Camera/Info.plist
+      properties:
+        NSBonjourServices: ['_pose-view._tcp', '_pose-view._udp']
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: local.compositionguide.Camera
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 构图引导相机
+        INFOPLIST_KEY_NSCameraUsageDescription: 需要使用相机，以便对照参考构图拍照。
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 需要把拍好的照片保存到相册。
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 查找附近的另一台手机，核对号码后共享取景画面。
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        TARGETED_DEVICE_FAMILY: '1'
+        SWIFT_VERSION: '5.0'
