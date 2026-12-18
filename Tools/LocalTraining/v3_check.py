@@ -34,8 +34,8 @@ def check_train(tag):
         print(tag, "resume OK", len(opt.state), "parameter tensors")
 
 
-def check_output(tag):
-    folder = OUT/tag
+def check_output(tag, root=OUT):
+    folder = root/tag
     approved = {r["id"] for r in dev+EXTRA}
     for sub, pattern in [("全幅", "*.jpg"), ("局部", "*.jpg"), ("透明", "*.png")]:
         assert {p.stem for p in (folder/sub).glob(pattern)} == approved

@@ -26,7 +26,8 @@ for p in CommandLine.arguments.dropFirst(2) {
  let faces=(face.results ?? []).compactMap{ f -> [String:Any]? in
    guard let l=f.landmarks else{return nil}
    func pts(_ r: VNFaceLandmarkRegion2D?)->[[Double]]{(r?.normalizedPoints ?? []).map{[f.boundingBox.minX+$0.x*f.boundingBox.width,1-f.boundingBox.minY-$0.y*f.boundingBox.height]}}
-   return ["jaw":pts(l.faceContour),"left":pts(l.leftEye),"right":pts(l.rightEye),"nose":pts(l.noseCrest),"roll":f.roll ?? 0]
+   return ["jaw":pts(l.faceContour),"left":pts(l.leftEye),"right":pts(l.rightEye),"nose":pts(l.noseCrest),"roll":f.roll ?? 0,
+           "median":pts(l.medianLine),"noseOut":pts(l.nose),"lips":pts(l.outerLips),"lbrow":pts(l.leftEyebrow),"rbrow":pts(l.rightEyebrow),"yaw":f.yaw ?? 0]
  }
  // Leave space around close crops so Vision can locate flexed arms.
  let factor = min(600/source.extent.width,640/source.extent.height)

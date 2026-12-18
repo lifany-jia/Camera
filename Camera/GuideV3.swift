@@ -21,6 +21,8 @@
 @_silgen_name("gv3_pack") func gv3_pack(_ x: UnsafePointer<Float>, _ w: Int32, _ h: Int32, _ pw: Int32, _ ph: Int32, _ input: UnsafeMutablePointer<Float>)
 @_silgen_name("gv3_unpack") func gv3_unpack(_ values: UnsafePointer<Float>, _ s2: Int32, _ s3: Int32, _ w: Int32, _ h: Int32, _ result: UnsafeMutablePointer<Float>)
 @_silgen_name("gv3_disks") func gv3_disks(_ pts: UnsafePointer<Double>, _ count: Int32, _ radius: Double, _ w: Int32, _ h: Int32, _ mask: UnsafeMutablePointer<UInt8>)
+@_silgen_name("gv3_taper_stroke") func gv3_taper_stroke(_ img: UnsafeMutablePointer<UInt8>, _ w: Int32, _ h: Int32, _ pts: UnsafePointer<Double>, _ count: Int32, _ width: Double, _ endRatio: Double, _ value: Double, _ endAlpha: Double)
+@_silgen_name("gv3_stroke_variation") func gv3_stroke_variation(_ alpha: UnsafePointer<UInt8>, _ w: Int32, _ h: Int32, _ out: UnsafeMutablePointer<UInt8>)
 // C 像素内核（GuideV3Kernels.c）。C 即使在 Debug（-O0）下也很快，结果与原 Swift 逐位一致。
 @_silgen_name("gv3_resample8") func gv3_resample8(_ src: UnsafePointer<UInt8>, _ w: Int32, _ h: Int32, _ bands: Int32, _ out: UnsafeMutablePointer<UInt8>, _ ow: Int32, _ oh: Int32, _ hmin: UnsafePointer<Int32>, _ hn: UnsafePointer<Int32>, _ hk: UnsafePointer<Int32>, _ hoff: UnsafePointer<Int32>, _ vmin: UnsafePointer<Int32>, _ vn: UnsafePointer<Int32>, _ vk: UnsafePointer<Int32>, _ voff: UnsafePointer<Int32>)
 @_silgen_name("gv3_resampleF") func gv3_resampleF(_ src: UnsafePointer<Float>, _ w: Int32, _ h: Int32, _ out: UnsafeMutablePointer<Float>, _ ow: Int32, _ oh: Int32, _ hmin: UnsafePointer<Int32>, _ hn: UnsafePointer<Int32>, _ hk: UnsafePointer<Double>, _ hoff: UnsafePointer<Int32>, _ vmin: UnsafePointer<Int32>, _ vn: UnsafePointer<Int32>, _ vk: UnsafePointer<Double>, _ voff: UnsafePointer<Int32>)
@@ -48,7 +50,12 @@ import Vision
 enum GuideV3 {
     struct Point { var x: Double; var y: Double; var c: Double }
     /// 归一化坐标，原点在左上。
-    struct Face { var jaw: [Point]; var left: [Point]; var right: [Point]; var nose: [Point] }
+    /// 脸部关键点（归一化坐标，y 向下）。median、noseOut、lips、眉毛和 yaw 用于 Loomis 十字定位的姿态估计。
+    struct Face {
+        var jaw: [Point]; var left: [Point]; var right: [Point]; var nose: [Point]
+        var median: [Point] = []; var noseOut: [Point] = []; var lips: [Point] = []
+        var leftBrow: [Point] = []; var rightBrow: [Point] = []; var yaw: Double = 0
+    }
     struct Mask { var w: Int; var h: Int; var v: [UInt8] }
     struct Observations {
         var hands: [[Point]]
@@ -138,7 +145,9 @@ enum GuideV3 {
                           y: Double(1 - f.boundingBox.minY - $0.y*f.boundingBox.height), c: 1)
                 }
             }
-            return Face(jaw: pts(l.faceContour), left: pts(l.leftEye), right: pts(l.rightEye), nose: pts(l.noseCrest))
+            return Face(jaw: pts(l.faceContour), left: pts(l.leftEye), right: pts(l.rightEye), nose: pts(l.noseCrest),
+                        median: pts(l.medianLine), noseOut: pts(l.nose), lips: pts(l.outerLips),
+                        leftBrow: pts(l.leftEyebrow), rightBrow: pts(l.rightEyebrow), yaw: f.yaw?.doubleValue ?? 0)
         }
         return Observations(hands: handPoints, faces: faces, person: personMask, foreground: foreground)
     }
@@ -291,12 +300,20 @@ enum GuideV3 {
         let guardResized = guardPlane.resized(size.w, size.h)
         gv3_scale01_u8(guardResized.v, Int32(size.w*size.h), &guardMask)
         let layer = Pil.composite(raw, filtered, guardMask)
-        let axes = faceOverlay(layer, faces, size.w, size.h)
+        let axes = faceOverlay(layer, faces, size.w, size.h, features: f)
         let heat = Plane(w, h, Array(f.x[7*n..<8*n])).map { min(max(($0-0.09)*4, 0), 1) }
         var protect = [UInt8](repeating: 0, count: size.w*size.h)
         let heatResized = heat.resized(size.w, size.h)
         gv3_scale01_u8(heatResized.v, Int32(size.w*size.h), &protect)
-        return Pil.composite(layer, axes, protect)
+        let merged = Pil.composite(layer, axes, protect)
+        // 线条粗细变化（实验 L-STROKE）：只调制已有像素的粗细与不透明度
+        var varied = [UInt8](repeating: 0, count: merged.count)
+        merged.withUnsafeBufferPointer { src in
+            varied.withUnsafeMutableBufferPointer { dst in
+                gv3_stroke_variation(src.baseAddress!, Int32(size.w), Int32(size.h), dst.baseAddress!)
+            }
+        }
+        return varied
     }
 
     /// v3_mobile.render
@@ -382,10 +399,123 @@ enum GuideV3 {
         return weight
     }
 
-    /// face_overlay：淡化脸内原笔画，画上脸轴；返回新的透明度。
-    static func faceOverlay(_ alpha: [UInt8], _ faces: [Face], _ w: Int, _ h: Int) -> [UInt8] {
+    /// 中线上端（额头段）的自适应长度，以下颌高度 h（鼻梁顶点到下巴）为单位（实验 L-FACEARC2）。
+    /// 从鼻梁顶点沿头部竖轴向上逐步试探，遇到下列任一情况即停，再回退 arcGap：
+    /// 越出画面或人物分割；碰到加十字前线稿里横穿的线（帽檐、刘海、发际线）；颜色连续 arcSkinRun 步偏离脸部肤色。
+    /// 最短 arcMin（被帽檐或刘海挡住时仍越过山根到达额头下部），最长 arcMax（光额头也不伸到头顶）。
+    static let arcMax = 0.48, arcMin = 0.20, arcStart = 0.06, arcStep = 0.01, arcGap = 0.03
+    static let arcSkin = 0.55, arcSkinRun = 4, arcLine = 128.0
+    /// 弧线（t∈[0.08, 0.85]，不含下巴端点附近）必须落在人物分割内（分割比真实轮廓略往里收，偏保守）；
+    /// 没有输入特征时改用下颌轮廓多边形，距边界至少 arcInside·h。侧脸时凸出量逐级收小，保证弧线在脸内。
+    static let arcInside = 0.03
+
+    static func pick(_ f: Features, _ c: Int, _ p: V, _ w: Int, _ h: Int) -> Double {
+        let x = Int(min(max(p.x*Double(f.w)/Double(w), 0), Double(f.w-1)))
+        let y = Int(min(max(p.y*Double(f.h)/Double(h), 0), Double(f.h-1)))
+        return Double(f.x[c*f.w*f.h + y*f.w + x])
+    }
+
+    static func colorDistance(_ a: [Double], _ b: [Double]) -> Double {
+        let la = a.reduce(0, +) + 1e-3, lb = b.reduce(0, +) + 1e-3
+        var d = 0.0
+        for i in 0..<3 { d += abs(a[i]/la - b[i]/lb) }
+        return abs(Foundation.log(la/lb))*0.5 + d*4
+    }
+
+    /// 额头段上端：从鼻梁顶点向上，停在帽檐、刘海、发际线或头部边界之前。alpha 是加十字之前的线稿。
+    static func foreheadTop(_ center: V, _ tip: V, _ down: V, _ tangent: V, _ height: Double,
+                            _ f: Features?, _ alpha: [UInt8], _ w: Int, _ h: Int) -> Double {
+        func line(_ p: V) -> Double {
+            let x = Int(p.x.rounded(.toNearestOrEven)), y = Int(p.y.rounded(.toNearestOrEven))
+            return x >= 0 && x < w && y >= 0 && y < h ? Double(alpha[y*w+x]) : 0
+        }
+        func rgb(_ p: V) -> [Double] { (0..<3).map { pick(f!, $0, p, w, h) } }
+        var ref = [0.0, 0.0, 0.0]
+        if f != nil {
+            let samples = (0..<12).map { rgb(center + (tip-center)*(0.2 + 0.7*Double($0)/11)) }
+            ref = (0..<3).map { c in let v = samples.map { $0[c] }.sorted(); return (v[5] + v[6])/2 }
+        }
+        let d = max(0.045*height, 8)
+        var hist: [Double] = []
+        var stop: Double? = nil
+        let steps = Int(((arcMax-arcStart)/arcStep).rounded()) + 1
+        for i in 0..<steps {
+            let k = arcStart + Double(i)*arcStep
+            let p = center - down*(k*height)
+            if !(p.x >= 0 && p.x < Double(w) && p.y >= 0 && p.y < Double(h)) { stop = k; break }
+            if let f, pick(f, 3, p, w, h) < 0.5 { stop = k; break }
+            let cross = [-d, 0, d].map { s in [-2.0, 0, 2].map { e in line(p + tangent*s + down*e) }.max()! }.min()!
+            if cross >= arcLine { stop = k; break }
+            if f != nil {
+                hist.append(colorDistance(rgb(p), ref))
+                if hist.count >= arcSkinRun && hist.suffix(arcSkinRun).reduce(0, +)/Double(arcSkinRun) > arcSkin {
+                    stop = k - Double(arcSkinRun-1)*arcStep; break
+                }
+            }
+        }
+        guard let stop else { return arcMax }
+        return max(arcMin, stop - arcGap)
+    }
+
+    /// 点在多边形内且距每条边至少 m。
+    static func inside(_ poly: [V], _ p: V, _ m: Double) -> Bool {
+        var c = false, dmin = Double.infinity
+        for i in 0..<poly.count {
+            let a = poly[i], b = poly[(i+1) % poly.count]
+            if (a.y > p.y) != (b.y > p.y) {
+                let x = a.x + (p.y-a.y)*(b.x-a.x)/(b.y-a.y)
+                if p.x < x { c.toggle() }
+            }
+            let e = b - a
+            let t = min(max((p-a).dot(e)/max(e.dot(e), 1e-9), 0), 1)
+            dmin = min(dmin, (a + e*t - p).norm)
+        }
+        return c && dmin >= m
+    }
+
+    /// 额头到鼻尖再到下巴的一条平滑凸弧（三次贝塞尔）：上端沿头部竖轴竖直出发，经过山根时没有折角，
+    /// 在鼻尖的投影位置经过鼻尖，向脸朝向的一侧凸出；若弧线越出人物分割（侧脸时鼻尖、嘴唇前方就是背景），
+    /// 按 0.1 的步长把凸出量向弦收小，直到整条弧都在脸内。
+    /// 与 Tools/LocalTraining/face_overlay.py 的 face_arc 一致。
+    static func faceArc(_ center: V, _ chin: V, _ nose: [V], _ jaw: [V], _ down: V, _ tangent: V, _ height: Double,
+                        _ f: Features?, _ alpha: [UInt8], _ w: Int, _ h: Int) -> [V] {
+        let q0 = nose.count > 3 ? nose[3] : nose[2]
+        let top = foreheadTop(center, q0, down, tangent, height, f, alpha, w, h)
+        let p0 = center - down*(top*height), p3 = chin
+        let poly = jaw + [jaw[jaw.count-1] - down*(0.38*height), center - down*(0.82*height), jaw[0] - down*(0.38*height)]
+        let axis = p3 - p0, l2 = axis.dot(axis)
+        let p1 = p0 + down*(l2.squareRoot()/3)
+        let tq = min(max((q0 - p0).dot(axis)/l2, 0.2), 0.8)
+        let base = p0*((1-tq)*(1-tq)*(1-tq)) + p1*(3*(1-tq)*(1-tq)*tq) + p3*(tq*tq*tq)
+        let chord = p0 + axis*tq
+        var gain = 1.0
+        while true {
+            let q = chord + (q0 - chord)*gain
+            let p2 = (q - base)/(3*(1-tq)*tq*tq)
+            let pts = (0..<48).map { i -> V in
+                let t = Double(i)/47, u = 1-t
+                return p0*(u*u*u) + p1*(3*u*u*t) + p2*(3*u*t*t) + p3*(t*t*t)
+            }
+            let ok = (0..<48).allSatisfy { i in
+                let t = Double(i)/47
+                guard t >= 0.08 && t <= 0.85 else { return true }
+                if let f { return pick(f, 3, pts[i], w, h) >= 0.5 }
+                return inside(poly, pts[i], arcInside*height)
+            }
+            if gain <= 0 || ok { return pts }
+            gain = max(0, gain - 0.1)
+        }
+    }
+
+    /// face_overlay：淡化脸内原笔画，画上下颌轮廓和脸部十字；返回新的透明度。
+    /// Loomis 十字定位（实验 L-LOOMIS，需要输入特征和 median/noseOut/lips/眉毛点）：由面部点拟合头部姿态，横线改为颅骨球体上
+    /// 眉高纬线圈的透视投影（越偏越弧），在头发、刘海处停下；|yaw| ≥ 40° 起中线逐渐换成贴着脸部前缘的侧脸中线，侧脸时
+    /// 去掉下颌轮廓里与中线重合或在中线前方的一段。缺少这些输入时保持下面的眼高横线和 faceArc 中线。
+    /// 十字：横线位于眼睛高度（约为轮廓高度的中部偏上），随脸部弧度轻微弯曲；中线是从额头到鼻尖再到下巴的一条平滑凸弧，
+    /// 向脸朝向的一侧凸出，上端经过山根到达额头，停在帽檐、刘海、发际线之前，侧脸时收在脸内。十字两笔两端逐渐变细、略变淡。
+    static func faceOverlay(_ alpha: [UInt8], _ faces: [Face], _ w: Int, _ h: Int, features: Features? = nil) -> [UInt8] {
         let s = V(Double(w), Double(h))
-        var shapes: [(polygon: [V], strokes: [[V]])] = []
+        var shapes: [(polygon: [V], outline: [[V]], axes: [[V]])] = []
         for face in faces {
             guard !face.jaw.isEmpty, !face.left.isEmpty, !face.right.isEmpty, !face.nose.isEmpty else { continue }
             let jaw = face.jaw.map { V($0.x, $0.y)*s }, nose = face.nose.map { V($0.x, $0.y)*s }
@@ -398,15 +528,40 @@ enum GuideV3 {
             let spans = jaw.map { ($0-center).dot(tangent) }
             let hi = spans.max()!, lo = spans.min()!
             let upper = [jaw[jaw.count-1] - down*(0.38*height), center - down*(0.82*height), jaw[0] - down*(0.38*height)]
-            let curve = (0..<40).map { i -> V in
+            let eyeMid = mean(face.left.map { V($0.x, $0.y)*s } + face.right.map { V($0.x, $0.y)*s })
+            let eyeLevel = (eyeMid-center).dot(down)
+            var curve = (0..<40).map { i -> V in
                 let v = -1 + 2*Double(i)/39
-                return center + tangent*(v*(v > 0 ? hi : -lo)*0.92) - down*(0.085*height*v*v)
+                return center + down*eyeLevel + tangent*(v*(v > 0 ? hi : -lo)*0.92) - down*(0.085*height*v*v)
             }
-            shapes.append((jaw + upper, [jaw, curve, [center - down*(0.58*height), center, nose[2], chin]]))
+            var vertical = faceArc(center, chin, nose, jaw, down, tangent, height, features, alpha, w, h)
+            var outline = jaw
+            if let f = features, [face.median, face.noseOut, face.lips, face.leftBrow, face.rightBrow].allSatisfy({ $0.count >= 2 }) {
+                let left = face.left.map { V($0.x, $0.y)*s }, right = face.right.map { V($0.x, $0.y)*s }
+                let o = facePoints(face, s, tangent, down)
+                let ps = facePose(o, (hi+lo)/(hi-lo), face.yaw, tangent)
+                let t = min(max((abs(ps.yaw*(180/Double.pi))-loomisYaw0)/(loomisYaw1-loomisYaw0), 0), 1), weight = t*t*(3-2*t)
+                let fwd = (o["tip"]! - center).dot(tangent) >= 0 ? 1.0 : -1.0
+                let mid: [V]
+                if weight > 0 {
+                    // 可见的眼睛：离脸朝向一侧较远的那只（另一只在侧脸时藏在鼻梁后面）
+                    func side(_ e: [V]) -> Double { fwd*(e.reduce(0.0) { $0 + ($1-center).dot(tangent) }/Double(e.count)) }
+                    let near = side(left) <= side(right) ? left : right
+                    let prof = resample(profileArc(center, down, tangent, height, o, ps, near, f, alpha, w, h))
+                    vertical = zip(resample(vertical), prof).map { $0*(1-weight) + $1*weight }
+                    mid = Array(vertical[16..<32])
+                    outline = trimJaw(jaw, vertical, center, down, tangent, fwd, height, weight >= 0.5)
+                } else {
+                    let tip = o["tip"]!
+                    mid = (0..<12).map { center + (tip-center)*(0.2 + 0.7*Double($0)/11) }
+                }
+                curve = browRing(center, down, tangent, height, outline, left + right, o, ps, vertical, f, alpha, w, h, refColor(f, mid, w, h))
+            }
+            shapes.append((jaw + upper, [outline], [curve, vertical]))
         }
         guard !shapes.isEmpty else { return alpha }
         // 只在脸部外接框（留 32 px 余量）内计算；框外 fade 与轴线都为 0，结果与整幅计算相同。
-        let all = shapes.flatMap { $0.polygon + $0.strokes.flatMap { $0 } }
+        let all = shapes.flatMap { $0.polygon + $0.outline.flatMap { $0 } + $0.axes.flatMap { $0 } }
         let x0 = max(0, Int(all.map(\.x).min()!) - 32), y0 = max(0, Int(all.map(\.y).min()!) - 32)
         let x1 = min(w, Int(all.map(\.x).max()!) + 33), y1 = min(h, Int(all.map(\.y).max()!) + 33)
         guard x0 < x1, y0 < y1 else { return alpha }
@@ -414,7 +569,14 @@ enum GuideV3 {
         let mask = Canvas(cw, ch), axes = Canvas(2*cw, 2*ch)
         for shape in shapes {
             mask.polygon(shape.polygon.map { $0 - shift }, value: 255)
-            for stroke in shape.strokes { axes.line(stroke.map { ($0 - shift)*2 }, value: 215, width: 7) }
+            for stroke in shape.outline { axes.line(stroke.map { ($0 - shift)*2 }, value: 215, width: 7) }
+            for stroke in shape.axes where stroke.count > 1 {
+                var flat: [Double] = []
+                for p in stroke.map({ ($0 - shift)*2 }) { flat.append(p.x); flat.append(p.y) }
+                axes.pixels.withUnsafeMutableBufferPointer { buf in
+                    gv3_taper_stroke(buf.baseAddress!, Int32(2*cw), Int32(2*ch), flat, Int32(stroke.count), 7, 0.3, 215, 0.6)
+                }
+            }
         }
         var fadeIn = Plane(cw, ch)
         gv3_u8_to_f(mask.pixels, Int32(cw*ch), &fadeIn.v)
@@ -423,6 +585,369 @@ enum GuideV3 {
         var out = alpha
         gv3_face_blend(alpha, Int32(w), mask.pixels, fade.v, lines, Int32(x0), Int32(y0), Int32(cw), Int32(ch), &out)
         return out
+    }
+
+    // MARK: - Loomis 十字定位（实验 L-LOOMIS），与 Tools/LocalTraining/face_overlay.py 一致
+
+    /// 通用 3D 脸模型（单位约为毫米，鼻尖为原点，y 向下，z 朝前）。
+    static let loomisModel: [(String, [Double])] = [
+        ("eyeL", [-32, -35, -30]), ("eyeR", [32, -35, -30]), ("browL", [-30, -55, -22]), ("browR", [30, -55, -22]),
+        ("glab", [0, -50, -18]), ("tip", [0, 0, 0]), ("sub", [0, 13, -14]), ("lipU", [0, 24, -11]),
+        ("mouthL", [-24, 32, -30]), ("mouthR", [24, 32, -30]), ("chin", [0, 72, -16]), ("nasion", [0, -40, -21])]
+    /// 颅骨球体（半径、球心）、眉高纬线圈的高度、透视距离。
+    static let sphereR = 66.0, sphereC = [0.0, -48.0, -84.0], ringY = -44.0, camD = 450.0
+    /// |yaw|（度）在 loomisYaw0 以下中线与 faceArc 相同，loomisYaw1 以上用侧脸中线，之间平滑混合。
+    static let loomisYaw0 = 40.0, loomisYaw1 = 50.0
+    /// 侧脸中线：在人物分割前缘内 profM·h，硬边距 profIn·h；在可见眼睛前方 eyeClear·h；额头段再回退 profGap·h，最长 profCap·h。
+    static let profM = 0.06, profIn = 0.035, profGap = 0.06, profCap = 0.30, eyeClear = 0.06
+    /// 横线遇到头发时停下：只在眼睛范围（±ringEye·h）和中线两侧 ringCore·h 以外判断；肤色窗口 ringWin·h 内平均色差超过 ringSkin 即停。
+    static let ringEye = 0.03, ringCore = 0.25, ringSkin = 0.65, ringWin = 0.10
+
+    struct Pose { var yaw, pitch, roll, s: Double; var t: V; var r: [[Double]] }
+
+    static func middle(_ v: [Double]) -> Double {
+        let s = v.sorted(), n = s.count
+        return n % 2 == 1 ? s[n/2] : 0.5*(s[n/2-1] + s[n/2])
+    }
+
+    static func searchSorted(_ l: [Double], _ x: Double) -> Int { l.firstIndex { $0 >= x } ?? l.count }
+
+    static func interp(_ x: Double, _ xs: [Double], _ ys: [Double]) -> Double {
+        if x <= xs[0] { return ys[0] }
+        for i in 1..<xs.count where x <= xs[i] {
+            let t = xs[i] > xs[i-1] ? (x-xs[i-1])/(xs[i]-xs[i-1]) : 0
+            return ys[i-1] + (ys[i]-ys[i-1])*t
+        }
+        return ys[ys.count-1]
+    }
+
+    static func argmin(_ v: [Double]) -> Int {
+        var b = 0
+        for i in v.indices where v[i] < v[b] { b = i }
+        return b
+    }
+
+    static func argmax(_ v: [Double]) -> Int {
+        var b = 0
+        for i in v.indices where v[i] > v[b] { b = i }
+        return b
+    }
+
+    static func dist(_ a: V, _ b: V) -> Double { Foundation.hypot(a.x-b.x, a.y-b.y) }
+
+    /// R = Rz(roll)·Ry(yaw)·Rx(pitch)；yaw > 0 时脸转向画面右侧，pitch > 0 时低头。
+    static func rot(_ yaw: Double, _ pitch: Double, _ roll: Double) -> [[Double]] {
+        let cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch), cr = cos(roll), sr = sin(roll)
+        let a = [[cy, sy*sp, sy*cp], [0.0, cp, -sp], [-sy, cy*sp, cy*cp]]
+        return [(0..<3).map { cr*a[0][$0] - sr*a[1][$0] }, (0..<3).map { sr*a[0][$0] + cr*a[1][$0] }, a[2]]
+    }
+
+    static func solve(_ a: [[Double]], _ b: [Double]) -> [Double] {
+        let n = b.count
+        var m = (0..<n).map { a[$0] + [b[$0]] }
+        for c in 0..<n {
+            var r = c
+            for i in c..<n where abs(m[i][c]) > abs(m[r][c]) { r = i }
+            if abs(m[r][c]) < 1e-300 { return [Double](repeating: 0, count: n) }
+            m.swapAt(c, r)
+            for i in (c+1)..<n {
+                let f = m[i][c]/m[c][c]
+                for j in c...n { m[i][j] -= f*m[c][j] }
+            }
+        }
+        var x = [Double](repeating: 0, count: n)
+        for i in stride(from: n-1, through: 0, by: -1) {
+            var s = m[i][n]
+            for j in (i+1)..<n { s -= m[i][j]*x[j] }
+            x[i] = s/m[i][i]
+        }
+        return x
+    }
+
+    /// 确定性 Levenberg–Marquardt（中心差分雅可比，参数截断到边界）。
+    static func levenberg(_ res: ([Double]) -> [Double], _ p0: [Double], _ lo: [Double], _ hi: [Double], iters: Int = 80) -> ([Double], Double) {
+        let n = p0.count
+        var p = p0, r = res(p0)
+        var c = r.reduce(0) { $0 + $1*$1 }, lam = 1e-3
+        for _ in 0..<iters {
+            var jac: [[Double]] = []
+            for j in 0..<n {
+                let e = 1e-6*max(1.0, abs(p[j]))
+                var q = p
+                q[j] += e
+                let rp = res(q)
+                q[j] = p[j]-e
+                let rm = res(q)
+                jac.append((0..<r.count).map { (rp[$0]-rm[$0])/(2*e) })
+            }
+            var a = [[Double]](repeating: [Double](repeating: 0, count: n), count: n), g = [Double](repeating: 0, count: n)
+            for i in 0..<n {
+                for j in 0..<n {
+                    var s = 0.0
+                    for k in 0..<r.count { s += jac[i][k]*jac[j][k] }
+                    a[i][j] = s
+                }
+                var s = 0.0
+                for k in 0..<r.count { s += jac[i][k]*r[k] }
+                g[i] = s
+            }
+            var q = p, rq = r, cq = c
+            while true {
+                var md = a
+                for i in 0..<n { md[i][i] = a[i][i] + (lam*a[i][i] + 1e-12) }
+                let d = solve(md, g.map { -$0 })
+                q = (0..<n).map { min(max(p[$0]+d[$0], lo[$0]), hi[$0]) }
+                rq = res(q)
+                cq = rq.reduce(0) { $0 + $1*$1 }
+                if cq < c { break }
+                lam *= 10
+                if lam > 1e12 { return (p, c) }
+            }
+            let small = c-cq <= 1e-10*c
+            p = q; r = rq; c = cq; lam = max(lam*0.3, 1e-12)
+            if small { break }
+        }
+        return (p, c)
+    }
+
+    /// 姿态拟合用的 12 个观测点（像素坐标）。
+    static func facePoints(_ face: Face, _ s: V, _ tg: V, _ dn: V) -> [String: V] {
+        func px(_ a: [Point]) -> [V] { a.map { V($0.x, $0.y)*s } }
+        func side(_ a: V, _ b: V) -> (V, V) { a.dot(tg) <= b.dot(tg) ? (a, b) : (b, a) }
+        let (el, er) = side(mean(px(face.left)), mean(px(face.right)))
+        let (bl, br) = side(mean(px(face.leftBrow)), mean(px(face.rightBrow)))
+        let lips = px(face.lips), nose = px(face.noseOut), crest = px(face.nose), med = px(face.median)
+        let st = lips.map { $0.dot(tg) }, sd = lips.map { $0.dot(dn) }
+        let ml = lips[argmin(st)], mr = lips[argmax(st)]
+        let sub = nose[argmax(nose.map { $0.dot(dn) })]
+        let mt = (ml.dot(tg) + mr.dot(tg))/2, md = middle(sd)
+        var top = zip(lips, sd).filter { $0.1 < md }.map(\.0)
+        if top.isEmpty { top = lips }
+        let lipU = top[argmin(top.map { abs($0.dot(tg) - mt) })]
+        let chin = med[argmax(med.map { $0.dot(dn) })]
+        return ["eyeL": el, "eyeR": er, "browL": bl, "browR": br, "glab": (bl+br)/2, "tip": crest[crest.count-1], "sub": sub,
+                "lipU": lipU, "mouthL": ml, "mouthR": mr, "chin": chin, "nasion": crest[0]]
+    }
+
+    /// 正交投影最小二乘（5 个初始 yaw）；yaw 取 PnP、下颌不对称与 Vision yaw 的平均，roll 取眼线，再单独拟合 pitch、尺度和平移。
+    static func facePose(_ o: [String: V], _ jawYaw: Double, _ visionYaw: Double, _ tg: V) -> Pose {
+        let P = loomisModel.map(\.1), Q = loomisModel.map { o[$0.0]! }
+        let s0 = max(dist(o["eyeR"]!, o["eyeL"]!)/64 + 1e-3, dist(o["chin"]!, o["glab"]!)/122)
+        let roll = atan2(tg.y, tg.x)
+        func project(_ R: [[Double]], _ s: Double, _ tx: Double, _ ty: Double) -> [Double] {
+            var out: [Double] = []
+            out.reserveCapacity(2*P.count)
+            for (m, q) in zip(P, Q) {
+                out.append(((R[0][0]*m[0] + R[0][1]*m[1] + R[0][2]*m[2])*s + tx - q.x)/s0)
+                out.append(((R[1][0]*m[0] + R[1][1]*m[1] + R[1][2]*m[2])*s + ty - q.y)/s0)
+            }
+            return out
+        }
+        let pmx = P.reduce(0) { $0 + $1[0] }/Double(P.count), pmy = P.reduce(0) { $0 + $1[1] }/Double(P.count)
+        let qmx = Q.reduce(0) { $0 + $1.x }/Double(Q.count), qmy = Q.reduce(0) { $0 + $1.y }/Double(Q.count)
+        var best: ([Double], Double)? = nil
+        for y0 in [-70.0, -35, 0, 35, 70] {
+            let r = levenberg({ v in project(rot(v[0], v[1], v[2]), v[3], v[4], v[5]) },
+                              [y0*(Double.pi/180), 0, roll, s0, qmx-pmx*s0, qmy-pmy*s0],
+                              [-1.55, -0.9, -Double.pi, 0.3*s0, -1e9, -1e9], [1.55, 0.9, Double.pi, 3*s0, 1e9, 1e9])
+            if best == nil || r.1 < best!.1 { best = r }
+        }
+        let p = best!.0
+        let ja = -asin(min(max(jawYaw, -0.99), 0.99))
+        let yaw = (p[0] + ja + (abs(visionYaw) > 1e-3 ? visionYaw : 0))/3
+        let q = levenberg({ v in project(rot(yaw, v[0], roll), v[1], v[2], v[3]) }, [p[1], p[3], p[4], p[5]],
+                          [-0.9, 0.3*s0, -1e9, -1e9], [0.9, 3*s0, 1e9, 1e9]).0
+        return Pose(yaw: yaw, pitch: q[0], roll: roll, s: q[1], t: V(q[2], q[3]), r: rot(yaw, q[0], roll))
+    }
+
+    static func project(_ ps: Pose, _ X: [Double]) -> V {
+        let R = ps.r
+        let q = (0..<3).map { R[$0][0]*X[0] + R[$0][1]*X[1] + R[$0][2]*X[2] }
+        let k = camD/(camD-q[2])
+        return V(ps.t.x + ps.s*k*q[0], ps.t.y + ps.s*k*q[1])
+    }
+
+    static func facing(_ ps: Pose, _ X: [Double]) -> Double {
+        let R = ps.r, d = (0..<3).map { (X[$0]-sphereC[$0])/sphereR }
+        return R[2][0]*d[0] + R[2][1]*d[1] + R[2][2]*d[2]
+    }
+
+    /// 加权二次拟合 v = a·t² + b·t + c，t = (u-u0)/h，残差乘权重。
+    static func fit2(_ U: [Double], _ Vs: [Double], _ Wt: [Double], _ u0: Double, _ h: Double) -> [Double] {
+        var S = [[Double]](repeating: [0, 0, 0], count: 3), b = [0.0, 0, 0]
+        for i in U.indices {
+            let t = (U[i]-u0)/h, x = [t*t, t, 1.0], w2 = Wt[i]*Wt[i]
+            for a in 0..<3 {
+                b[a] += w2*x[a]*Vs[i]
+                for c in 0..<3 { S[a][c] += w2*x[a]*x[c] }
+            }
+        }
+        return solve(S, b)
+    }
+
+    static func eval2(_ c: [Double], _ u: Double, _ u0: Double, _ h: Double) -> Double {
+        let t = (u-u0)/h
+        return c[0]*t*t + c[1]*t + c[2]
+    }
+
+    static func lineAt(_ alpha: [UInt8], _ w: Int, _ h: Int, _ p: V) -> Double {
+        let x = Int(p.x.rounded(.toNearestOrEven)), y = Int(p.y.rounded(.toNearestOrEven))
+        return x >= 0 && x < w && y >= 0 && y < h ? Double(alpha[y*w+x]) : 0
+    }
+
+    /// 沿曲线（从山根向上）用 foreheadTop 的停止条件试探；返回保留点数与累计弧长。
+    static func walkTop(_ pts: [V], _ hgt: Double, _ f: Features, _ alpha: [UInt8], _ w: Int, _ h: Int,
+                        _ ref: [Double], _ tg: V, _ dn: V) -> (Int, [Double]) {
+        let d = max(0.045*hgt, 8)
+        var L = [0.0]
+        for i in 1..<max(pts.count, 1) { L.append(L[L.count-1] + dist(pts[i], pts[i-1])) }
+        var hist: [(Int, Double)] = [], stop: Int? = nil, nxt = 0.0
+        for (i, p) in pts.enumerated() {
+            if L[i] < arcStart*hgt || L[i] < nxt { continue }
+            nxt = L[i] + arcStep*hgt
+            if !(p.x >= 0 && p.x < Double(w) && p.y >= 0 && p.y < Double(h)) || pick(f, 3, p, w, h) < 0.5 { stop = i; break }
+            let cross = [-d, 0, d].map { s in [-2.0, 0, 2].map { e in lineAt(alpha, w, h, p + tg*s + dn*e) }.max()! }.min()!
+            if cross >= arcLine { stop = i; break }
+            if L[i] < 0.17*hgt { continue }
+            hist.append((i, colorDistance((0..<3).map { pick(f, $0, p, w, h) }, ref)))
+            if hist.count >= arcSkinRun && hist.suffix(arcSkinRun).reduce(0, { $0 + $1.1 })/Double(arcSkinRun) > arcSkin {
+                stop = hist[hist.count-arcSkinRun].0; break
+            }
+        }
+        guard let stop else { return (max(1, min(pts.count, searchSorted(L, arcMax*hgt))), L) }
+        return (max(1, searchSorted(L, L[stop]-arcGap*hgt)), L)
+    }
+
+    static func refColor(_ f: Features, _ pts: [V], _ w: Int, _ h: Int) -> [Double] {
+        (0..<3).map { c in middle(pts.map { pick(f, c, $0, w, h) }) }
+    }
+
+    /// 侧脸中线：贴着脸部前缘（人物分割）向内 profM·h 的平滑二次曲线（跳过鼻子），在可见眼睛前方，额头段自适应停下。
+    static func profileArc(_ c: V, _ dn: V, _ tg: V, _ hgt: Double, _ o: [String: V], _ ps: Pose, _ nearEye: [V],
+                           _ f: Features, _ alpha: [UInt8], _ w: Int, _ h: Int) -> [V] {
+        let fwd = (o["tip"]! - c).dot(tg) >= 0 ? 1.0 : -1.0
+        func uv(_ p: V) -> (Double, Double) { ((p-c).dot(dn), (p-c).dot(tg)) }
+        let off = o["nasion"]! - project(ps, loomisModel[11].1)
+        let fh = (0..<12).map { i -> V in
+            let a = (5 + Double(80*i)/11)*(Double.pi/180)
+            return project(ps, [sphereC[0], sphereC[1] - sphereR*sin(a), sphereC[2] + sphereR*cos(a)]) + off
+        }
+        let (uNa, vNa) = uv(o["nasion"]!), uSub = uv(o["sub"]!).0, (uCh, vCh) = uv(o["chin"]!)
+        var U: [Double] = [], Vs: [Double] = [], Wt: [Double] = []
+        for i in 0..<60 {
+            let u = uNa-0.04*hgt + (uCh-(uNa-0.04*hgt))*Double(i)/59
+            if uNa+0.08*hgt < u && u < uSub+0.02*hgt { continue }
+            let p = c + dn*u + tg*(interp(u, [uNa, uCh], [vNa, vCh]) - fwd*0.25*hgt)
+            var k = 0.0
+            while k < 0.8*hgt && pick(f, 3, p + tg*(fwd*k), w, h) >= 0.5 { k += 0.004*hgt }
+            U.append(u); Vs.append(uv(p).1 + fwd*(k-profM*hgt)); Wt.append(2)
+        }
+        for e in nearEye { let (ue, ve) = uv(e); U.append(ue); Vs.append(ve + fwd*eyeClear*hgt); Wt.append(3) }
+        for p in fh { let (ue, ve) = uv(p); U.append(ue); Vs.append(ve); Wt.append(0.7) }
+        var coef = fit2(U, Vs, Wt, uNa, hgt)
+        let uTop = U.min()!
+        let us = (0..<160).map { uTop + (uCh-uTop)*Double($0)/159 }
+        func ok(_ p: V) -> Bool { (0..<5).allSatisfy { pick(f, 3, p + tg*(fwd*profIn*hgt*Double($0)/4), w, h) >= 0.5 } }
+        for _ in 0..<8 {
+            let vs = us.map { eval2(coef, $0, uNa, hgt) }
+            var push = [Double](repeating: 0, count: us.count)
+            for i in us.indices where us[i] >= uNa {
+                let p = c + dn*us[i] + tg*vs[i]
+                var k = 0.0
+                while k < 0.6*hgt && !ok(p - tg*(fwd*k)) { k += 0.01*hgt }
+                push[i] = k
+            }
+            if push.max()! <= 0.005*hgt { break }
+            for i in us.indices where push[i] > 0 { U.append(us[i]); Vs.append(vs[i]-fwd*push[i]*1.15); Wt.append(4) }
+            coef = fit2(U, Vs, Wt, uNa, hgt)
+        }
+        let curve = us.map { c + dn*$0 + tg*eval2(coef, $0, uNa, hgt) }
+        let ina = argmin(us.map { abs($0-uNa) }), isub = argmin(us.map { abs($0-uSub) })
+        let ref = refColor(f, isub >= ina ? Array(curve[ina...isub]) : [curve[ina]], w, h)
+        let up = Array(curve[0...ina].reversed())
+        var (j, L) = walkTop(up, hgt, f, alpha, w, h, ref, tg, dn)
+        let stop = max(min(L[min(j, L.count)-1] - profGap*hgt, profCap*hgt), 0.10*hgt)
+        j = max(1, min(up.count, searchSorted(L, stop)+1))
+        return Array(curve[(ina-(j-1))...])
+    }
+
+    static func resample(_ pts: [V], _ n: Int = 48) -> [V] {
+        var L = [0.0]
+        for i in 1..<max(pts.count, 1) { L.append(L[L.count-1] + dist(pts[i], pts[i-1])) }
+        if L[L.count-1] <= 0 { return [V](repeating: pts[0], count: n) }
+        let xs = pts.map(\.x), ys = pts.map(\.y)
+        return (0..<n).map { i in
+            let s = L[L.count-1]*Double(i)/Double(n-1)
+            return V(interp(s, L, xs), interp(s, L, ys))
+        }
+    }
+
+    /// 眉高纬线圈：颅骨球体上的一圈纬线按姿态透视投影，中点对到中线；在脸背面、人物分割外、下颌宽度外截断，
+    /// 在眼睛范围和中线附近以外遇到横穿的线稿或持续偏离肤色（头发、刘海）时停下。
+    static func browRing(_ c: V, _ dn: V, _ tg: V, _ hgt: Double, _ jaw: [V], _ eyes: [V], _ o: [String: V], _ ps: Pose,
+                         _ mer: [V], _ f: Features, _ alpha: [UInt8], _ w: Int, _ h: Int, _ ref: [Double]) -> [V] {
+        let fwd = (o["tip"]! - c).dot(tg) >= 0 ? 1.0 : -1.0
+        let rr = (sphereR*sphereR - (ringY-sphereC[1])*(ringY-sphereC[1])).squareRoot()
+        var P: [V] = [], Z: [Double] = []
+        for i in 0..<181 {
+            let t = -Double.pi/2*1.15 + Double.pi*1.15*Double(i)/180
+            let X = [sphereC[0] + rr*sin(t), ringY, sphereC[2] + rr*cos(t)]
+            P.append(project(ps, X)); Z.append(facing(ps, X))
+        }
+        let u0 = (P[90]-c).dot(dn)
+        let off = mer[argmin(mer.map { abs(($0-c).dot(dn) - u0) })] - P[90]
+        P = P.map { $0 + off }
+        let sp = jaw.map { ($0-c).dot(tg) }, lo = sp.min()!, hi = sp.max()!, wd = hi-lo
+        let m = 0.05*hgt
+        func basic(_ k: Int) -> Bool {
+            let p = P[k], v = (p-c).dot(tg)
+            if Z[k] <= 0.03 || !(p.x >= 0 && p.x < Double(w) && p.y >= 0 && p.y < Double(h)) || !(lo-0.04*wd <= v && v <= hi+0.04*wd) { return false }
+            return (0..<5).allSatisfy { pick(f, 3, p + tg*(fwd*m*Double($0)/4), w, h) >= 0.5 }
+        }
+        let ev = eyes.map { ($0-c).dot(tg) }
+        let eLo = ev.min()! - ringEye*hgt, eHi = ev.max()! + ringEye*hgt
+        let vc = (P[90]-c).dot(tg)
+        var ends: [Int] = []
+        for step in [1, -1] {
+            var k = 90, acc = 0.0, win: [(Double, Double)] = [], face = false
+            while k+step >= 0 && k+step < P.count {
+                acc += dist(P[k+step], P[k]); k += step
+                if !basic(k) { face = true; break }
+                let p = P[k], v = (p-c).dot(tg)
+                if (eLo <= v && v <= eHi) || abs(v-vc) < ringCore*hgt { continue }
+                var t = P[min(k+1, P.count-1)] - P[max(k-1, 0)]
+                t = t/(Foundation.hypot(t.x, t.y) + 1e-9)
+                if lineAt(alpha, w, h, p) >= arcLine && min(lineAt(alpha, w, h, p + t*(-0.03*hgt)), lineAt(alpha, w, h, p + t*(0.03*hgt))) < arcLine*0.5 {
+                    k -= step; break
+                }
+                win.append((acc, colorDistance((0..<3).map { pick(f, $0, p, w, h) }, ref)))
+                while !win.isEmpty && win[0].0 < acc-ringWin*hgt { win.removeFirst() }
+                if acc-win[0].0 >= 0.8*ringWin*hgt && win.reduce(0, { $0 + $1.1 })/Double(win.count) > ringSkin {
+                    var back = ringWin*hgt*0.5
+                    while k != 90 && back > 0 { back -= dist(P[k], P[k-step]); k -= step }
+                    break
+                }
+            }
+            ends.append(face ? k-step : k)
+        }
+        let a = min(ends[0], ends[1]), b = max(ends[0], ends[1])
+        return b > a ? Array(P[a...b]) : []
+    }
+
+    /// 侧脸：下颌轮廓两端与中线重合（< 0.07h）或（front 时）跑到中线前方的点去掉，避免与中线成两条平行线。
+    static func trimJaw(_ jaw: [V], _ mer: [V], _ c: V, _ dn: V, _ tg: V, _ fwd: Double, _ hgt: Double, _ front: Bool) -> [V] {
+        let mu = mer.map { ($0-c).dot(dn) }, mv = mer.map { ($0-c).dot(tg) }
+        let order = mu.indices.sorted { (mu[$0], $0) < (mu[$1], $1) }
+        let xs = order.map { mu[$0] }, ys = order.map { mv[$0] }
+        func drop(_ p: V) -> Bool {
+            if mer.map({ dist($0, p) }).min()! < 0.07*hgt { return true }
+            let u = (p-c).dot(dn)
+            return front && xs[0] <= u && u <= xs[xs.count-1] && fwd*((p-c).dot(tg) - interp(u, xs, ys)) > -0.02*hgt
+        }
+        var a = 0, b = jaw.count
+        while a < b-2 && drop(jaw[a]) { a += 1 }
+        while b > a+2 && drop(jaw[b-1]) { b -= 1 }
+        return Array(jaw[a..<b])
     }
 
     static func png(_ image: CGImage) -> Data? {
@@ -580,6 +1105,8 @@ enum GuideV3 {
                 if a0 == a1 { continue }
                 let x0 = Int(p.x - r), x1 = Int(p.x + r), y0 = Int(p.y - r), y1 = Int(p.y + r)
                 let cx = Double(x0 + x1)/2, cy = Double(y0 + y1)/2, rx = Double(x1 - x0)/2 + 0.5, ry = Double(y1 - y0)/2 + 0.5
+                // 圆完全在画布外时范围为空，跳过（原先会因 lowerBound > upperBound 崩溃）。
+                guard y0 <= min(y1, h - 1), max(y0, 0) <= y1, x0 <= min(x1, w - 1), max(x0, 0) <= x1 else { continue }
                 for y in max(y0, 0)...min(y1, h - 1) where y1 >= 0 && y0 < h {
                     for x in max(x0, 0)...min(x1, w - 1) where x1 >= 0 && x0 < w {
                         let u = (Double(x) - cx)/rx, t = (Double(y) - cy)/ry

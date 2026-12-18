@@ -1,5 +1,7 @@
 """Compare G training and a local texture penalty on F. No annotations at inference."""
 import json
+import os
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -12,6 +14,10 @@ from v3_recover import repair
 from v3_check import check_train, check_output
 from hand_study import regions, local_f1, resize
 from round_field import stats
+
+# 输出写到 样张/ 以外（默认 .round/v3_texture，已被 .gitignore 忽略；可用环境变量 V3_TEXTURE_OUT 指定），
+# 重跑镜像或核对 Swift 时不会改动已入库的样张。模型与对照图仍从 OUT（样张/GuideNet-V3）读取。
+RESULTS = Path(os.environ.get("V3_TEXTURE_OUT", ".round/v3_texture"))
 
 
 def attenuate(p, x):
@@ -30,7 +36,7 @@ def attenuate(p, x):
 def run(tag):
     step = json.loads((OUT/(tag+".json")).read_text())["best"]
     model = load(GuideV3(), OUT/f"{tag}-{step}.pt")
-    out = OUT/("局部抑制" if tag == "F" else tag)
+    out = RESULTS/("局部抑制" if tag == "F" else tag)
     (out/"透明").mkdir(parents=True, exist_ok=True)
     report = {}
     for r in dev+EXTRA:
@@ -47,7 +53,7 @@ def run(tag):
             guard = blur(maximum_filter((roi > .15).astype(np.float32), 23), 3)
             mask = Image.fromarray(np.uint8(255*resize(guard, src.size).clip(0, 1)))
             raw = Image.composite(raw, filtered, mask)
-        _, g = protected(raw, info["faces"], features[7].numpy())
+        _, g = protected(raw, info["faces"], features[7].numpy(), features.numpy())
         g.save(out/"透明"/(name+".png"))
         d, f = [Image.open(folder/"透明"/(name+".png")) for folder in (PREV, OUT/"单次")]
         if r.get("split") == "dev":
@@ -63,7 +69,7 @@ def run(tag):
         box = (x-dxy, y-dxy, x+dxy, y+dxy)
         board([a.crop(box) for a in panels], labels, out/"局部"/(name+".jpg"), 420)
     (out/"report.json").write_text(json.dumps(report, indent=2)+"\n")
-    check_output(out.name)
+    check_output(out.name, RESULTS)
 
 
 if __name__ == "__main__":

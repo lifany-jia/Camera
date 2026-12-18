@@ -37,7 +37,9 @@ func cached(_ name: String) throws -> GuideV3.Observations {
     let hands = (json["hands"] as! [[String: [Double]]]).map { hand in hand.values.map { GuideV3.Point(x: $0[0], y: $0[1], c: $0[2]) } }
     let faces = (json["faces"] as! [[String: Any]]).map { f -> GuideV3.Face in
         func pts(_ k: String) -> [GuideV3.Point] { ((f[k] as? [[Double]]) ?? []).map { GuideV3.Point(x: $0[0], y: $0[1], c: 1) } }
-        return GuideV3.Face(jaw: pts("jaw"), left: pts("left"), right: pts("right"), nose: pts("nose"))
+        return GuideV3.Face(jaw: pts("jaw"), left: pts("left"), right: pts("right"), nose: pts("nose"),
+                            median: pts("median"), noseOut: pts("noseOut"), lips: pts("lips"),
+                            leftBrow: pts("lbrow"), rightBrow: pts("rbrow"), yaw: (f["yaw"] as? Double) ?? 0)
     }
     return GuideV3.Observations(hands: hands, faces: faces,
                                 person: try gray(vision.appendingPathComponent(name + "-person.png")),

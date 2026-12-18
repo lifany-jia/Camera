@@ -50,7 +50,7 @@ def compare(r, nets, out):
     e, f = [predict(m, x).numpy() for m in nets]
     np.savez(CACHE/f"{n}-blend.npz", e=e, f=f)
     raw = render_mix(e, f, src.size)
-    _, final = protected(raw, info["faces"], x[7].numpy())
+    _, final = protected(raw, info["faces"], x[7].numpy(), x.numpy())
     old = Image.open(PREV/"透明"/(n+".png"))
     first = Image.open(OUT/"校准"/"透明"/(n+".png"))
     second = Image.open(OUT/"F"/"透明"/(n+".png"))

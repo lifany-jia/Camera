@@ -56,8 +56,8 @@ def field(p, size):
     return layer
 
 
-def protected(layer, faces, heat):
-    axes = face_overlay(layer, faces)
+def protected(layer, faces, heat, features=None):
+    axes = face_overlay(layer, faces, features)
     # Leave original learned strokes untouched where detected hands occlude a face.
     protect = resize(np.clip((heat-.09)*4, 0, 1), layer.size).clip(0, 1)
     mask = Image.fromarray(np.uint8(255*protect))
@@ -85,7 +85,7 @@ def compare(r, models, tag):
     off = predict(model, no_hand)
     np.save(CACHE/f"{name}-{tag}.npy", p.numpy())
     raw = field(p.numpy(), src.size)
-    axes, final = protected(raw, info["faces"], x[7].numpy())
+    axes, final = protected(raw, info["faces"], x[7].numpy(), x.numpy())
     target = OUT/tag
     (target/"透明").mkdir(parents=True, exist_ok=True)
     final.save(target/"透明"/(name+".png"))

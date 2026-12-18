@@ -54,7 +54,7 @@ def compare(r, model, out):
     initial = paint(p.numpy(), src.size)
     fixed = paint(q.numpy(), src.size)
     fused = paint(mix, src.size)
-    axes, final = protected(fused, info["faces"], x[7].numpy())
+    axes, final = protected(fused, info["faces"], x[7].numpy(), x.numpy())
     old = Image.open(PREV/"透明"/(name+".png"))
     (out/"透明").mkdir(exist_ok=True, parents=True)
     final.save(out/"透明"/(name+".png"))

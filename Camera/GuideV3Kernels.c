@@ -430,3 +430,263 @@ void gv3_disks(const double *pts, int count, double radius, int w, int h, uint8_
                     mask[y * w + x] = 255;
     }
 }
+
+// ---- 脸部十字：两端逐渐变细、略变淡的笔画（2 倍画布上绘制，之后 Lanczos 缩回）----
+// pts: count 个 (x, y)。沿弧长 s∈[0,1]，半宽 = halfWidth * (endRatio + (1-endRatio) * sin(pi*s)^0.8)，
+// 不透明度系数 = endAlpha + (1-endAlpha) * sin(pi*s)^0.6。像素取到折线最近处的参数。
+void gv3_taper_stroke(uint8_t *img, int w, int h, const double *pts, int count, double width,
+                      double endRatio, double value, double endAlpha) {
+    if (count < 2) return;
+    double total = 0;
+    for (int i = 0; i + 1 < count; i++) {
+        double dx = pts[2*i+2] - pts[2*i], dy = pts[2*i+3] - pts[2*i+1];
+        total += sqrt(dx*dx + dy*dy);
+    }
+    if (total <= 0) return;
+    double acc = 0;
+    for (int i = 0; i + 1 < count; i++) {
+        double ax = pts[2*i], ay = pts[2*i+1], bx = pts[2*i+2], by = pts[2*i+3];
+        double dx = bx - ax, dy = by - ay, len = sqrt(dx*dx + dy*dy);
+        double reach = width / 2 + 2;
+        int x0 = (int)floor(fmin(ax, bx) - reach), x1 = (int)ceil(fmax(ax, bx) + reach);
+        int y0 = (int)floor(fmin(ay, by) - reach), y1 = (int)ceil(fmax(ay, by) + reach);
+        if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+        if (x1 > w - 1) x1 = w - 1; if (y1 > h - 1) y1 = h - 1;
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                double px = x + 0.5 - ax, py = y + 0.5 - ay;
+                double t = len > 0 ? (px*dx + py*dy) / (len*len) : 0;
+                if (t < 0) t = 0; if (t > 1) t = 1;
+                double qx = px - t*dx, qy = py - t*dy;
+                double dist = sqrt(qx*qx + qy*qy);
+                double s = (acc + t*len) / total;
+                double sn = sin(M_PI * s);
+                double half = width / 2 * (endRatio + (1 - endRatio) * pow(sn, 0.8));
+                double cover = half + 0.5 - dist;
+                if (cover <= 0) continue;
+                if (cover > 1) cover = 1;
+                double a = endAlpha + (1 - endAlpha) * pow(sn, 0.6);
+                int v = (int)floor(value * a * cover + 0.5);
+                if (v > img[y*w + x]) img[y*w + x] = (uint8_t)v;
+            }
+        }
+        acc += len;
+    }
+}
+
+
+// 线条粗细变化（实验 F-STROKE）：只调制已有像素的粗细和不透明度，不重新生成线条。
+// 与 Tools/LocalTraining/stroke_variation.py 的流程一致：
+// 1) alpha>40 作为笔画掩膜，求欧氏距离变换 dt（到最近背景的距离）；
+// 2) Zhang-Suen 细化只用来找骨架端点（1 个邻居）和分叉点（>=3 个邻居）；
+// 3) 从端点沿笔画做 chamfer 测地距离，得到端点渐细系数；
+// 4) 骨架上的 dt 用 15x15 最大值扩展为局部半径 R；分叉点高斯扩散作为略加粗的权重；
+// 5) 按 dt - R*(1-scale) 收缩笔画，端点附近不透明度略降；细笔画不削到 min_half 以下。
+#define GV3_INF 1e9
+
+static void gv3_edt_1d(const double *f, double *d, int *v, double *z, int n) {
+    int k = 0;
+    v[0] = 0; z[0] = -GV3_INF; z[1] = GV3_INF;
+    for (int q = 1; q < n; q++) {
+        double s;
+        for (;;) {
+            s = ((f[q] + (double)q * q) - (f[v[k]] + (double)v[k] * v[k])) / (2.0 * q - 2.0 * v[k]);
+            if (s <= z[k] && k > 0) k--; else break;
+        }
+        k++; v[k] = q; z[k] = s; z[k + 1] = GV3_INF;
+    }
+    k = 0;
+    for (int q = 0; q < n; q++) {
+        while (z[k + 1] < q) k++;
+        d[q] = ((double)q - v[k]) * ((double)q - v[k]) + f[v[k]];
+    }
+}
+
+// 到最近 0 像素的欧氏距离；边界外不算背景（与 scipy 默认一致）。
+static void gv3_edt(const uint8_t *mask, int w, int h, double *dt) {
+    int m = w > h ? w : h;
+    double *f = malloc(sizeof(double) * m), *d = malloc(sizeof(double) * m), *z = malloc(sizeof(double) * (m + 1));
+    int *v = malloc(sizeof(int) * m);
+    double *sq = malloc(sizeof(double) * (size_t)w * h);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) f[x] = mask[(size_t)y * w + x] ? GV3_INF : 0.0;
+        gv3_edt_1d(f, d, v, z, w);
+        for (int x = 0; x < w; x++) sq[(size_t)y * w + x] = d[x];
+    }
+    for (int x = 0; x < w; x++) {
+        for (int y = 0; y < h; y++) f[y] = sq[(size_t)y * w + x];
+        gv3_edt_1d(f, d, v, z, h);
+        for (int y = 0; y < h; y++) dt[(size_t)y * w + x] = sqrt(d[y]);
+    }
+    free(f); free(d); free(z); free(v); free(sq);
+}
+
+static void gv3_skeletonize(const uint8_t *mask, int w, int h, uint8_t *skel) {
+    int W = w + 2, H = h + 2;
+    uint8_t *img = calloc((size_t)W * H, 1);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) img[(size_t)(y + 1) * W + x + 1] = mask[(size_t)y * w + x] ? 1 : 0;
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (int step = 0; step < 2; step++) {
+            // 收集待删除点后统一删除
+            size_t cnt = 0;
+            for (int y = 1; y < H - 1; y++) {
+                for (int x = 1; x < W - 1; x++) {
+                    size_t i = (size_t)y * W + x;
+                    if (img[i] == 0) continue;
+                    int p2 = img[i + W] != 0, p6 = img[i - W] != 0, p4 = img[i + 1] != 0, p8 = img[i - 1] != 0;
+                    int p3 = img[i + W + 1] != 0, p9 = img[i + W - 1] != 0, p5 = img[i - W + 1] != 0, p7 = img[i - W - 1] != 0;
+                    int B = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+                    if (B < 2 || B > 6) continue;
+                    int seq[9] = {p2, p3, p4, p5, p6, p7, p8, p9, p2};
+                    int A = 0;
+                    for (int t = 0; t < 8; t++) if (seq[t] == 0 && seq[t + 1] == 1) A++;
+                    if (A != 1) continue;
+                    int c1, c2;
+                    if (step == 0) { c1 = (p2 * p4 * p6 == 0); c2 = (p4 * p6 * p8 == 0); }
+                    else { c1 = (p2 * p4 * p8 == 0); c2 = (p2 * p6 * p8 == 0); }
+                    if (c1 && c2) { img[i] = 2; cnt++; }
+                }
+            }
+            if (cnt) {
+                changed = 1;
+                for (size_t i = 0; i < (size_t)W * H; i++) if (img[i] == 2) img[i] = 0;
+            }
+        }
+    }
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) skel[(size_t)y * w + x] = img[(size_t)(y + 1) * W + x + 1];
+    free(img);
+}
+
+static int gv3_reflect_i(int i, int n) {
+    if (n == 1) return 0;
+    while (i < 0 || i >= n) {
+        if (i < 0) i = -i - 1;
+        if (i >= n) i = 2 * n - i - 1;
+    }
+    return i;
+}
+
+// 最大值滤波，方形窗口，边界 reflect（scipy grey_dilation 默认）
+static void gv3_maxfilter(const double *src, int w, int h, int size, double *out) {
+    int r = size / 2;
+    double *tmp = malloc(sizeof(double) * (size_t)w * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            double m = -GV3_INF;
+            for (int k = -r; k <= r; k++) { double v = src[(size_t)y * w + gv3_reflect_i(x + k, w)]; if (v > m) m = v; }
+            tmp[(size_t)y * w + x] = m;
+        }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            double m = -GV3_INF;
+            for (int k = -r; k <= r; k++) { double v = tmp[(size_t)gv3_reflect_i(y + k, h) * w + x]; if (v > m) m = v; }
+            out[(size_t)y * w + x] = m;
+        }
+    free(tmp);
+}
+
+// 高斯滤波 sigma，truncate=4，边界 reflect，double
+static void gv3_gauss(const float *src, int w, int h, double sigma, float *out) {
+    int r = (int)(4.0 * sigma + 0.5);
+    double *k = malloc(sizeof(double) * (2 * r + 1));
+    double sum = 0;
+    for (int i = -r; i <= r; i++) { k[i + r] = exp(-0.5 * (i / sigma) * (i / sigma)); sum += k[i + r]; }
+    for (int i = 0; i < 2 * r + 1; i++) k[i] /= sum;
+    double *tmp = malloc(sizeof(double) * (size_t)w * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            double s = 0;
+            for (int i = -r; i <= r; i++) s += k[i + r] * src[(size_t)y * w + gv3_reflect_i(x + i, w)];
+            tmp[(size_t)y * w + x] = s;
+        }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            double s = 0;
+            for (int i = -r; i <= r; i++) s += k[i + r] * tmp[(size_t)gv3_reflect_i(y + i, h) * w + x];
+            out[(size_t)y * w + x] = (float)s;
+        }
+    free(k); free(tmp);
+}
+
+void gv3_stroke_variation(const uint8_t *alpha, int w, int h, uint8_t *out) {
+    const double base = 0.72, end_min = 0.40, end_len = 30.0, corner_gain = 0.22, alpha_floor = 0.72, min_half = 1.9;
+    size_t n = (size_t)w * h;
+    uint8_t *mask = malloc(n), *skel = malloc(n);
+    double *dt = malloc(sizeof(double) * n);
+    for (size_t i = 0; i < n; i++) mask[i] = alpha[i] > 40 ? 1 : 0;
+    gv3_edt(mask, w, h, dt);
+    gv3_skeletonize(mask, w, h, skel);
+    uint8_t *ends = calloc(n, 1), *branch = calloc(n, 1);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            size_t i = (size_t)y * w + x;
+            if (!skel[i]) continue;
+            int c = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    int yy = y + dy, xx = x + dx;
+                    if (yy < 0 || yy >= h || xx < 0 || xx >= w) continue;
+                    c += skel[(size_t)yy * w + xx];
+                }
+            c -= 1;
+            if (c == 1) ends[i] = 1;
+            if (c >= 3) branch[i] = 1;
+        }
+    double *g = malloc(sizeof(double) * n);
+    for (size_t i = 0; i < n; i++) g[i] = ends[i] ? 0.0 : GV3_INF;
+    int iters = (int)(end_len * 2) + 4;
+    const int dys[8] = {0, 0, 1, -1, 1, 1, -1, -1}, dxs[8] = {1, -1, 0, 0, 1, -1, 1, -1};
+    const double ws[8] = {1, 1, 1, 1, 1.4142, 1.4142, 1.4142, 1.4142};
+    double *c = malloc(sizeof(double) * n);
+    for (int it = 0; it < iters; it++) {
+        int same = 1;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                size_t i = (size_t)y * w + x;
+                double best = g[i];
+                if (mask[i]) {
+                    for (int t = 0; t < 8; t++) {
+                        int yy = y + dys[t], xx = x + dxs[t];
+                        if (yy < 0 || yy >= h || xx < 0 || xx >= w) continue;
+                        double v = g[(size_t)yy * w + xx] + ws[t];
+                        if (v < best) best = v;
+                    }
+                }
+                c[i] = best;
+            }
+        for (size_t i = 0; i < n; i++) { if (c[i] != g[i]) same = 0; g[i] = c[i]; }
+        if (same) break;
+    }
+    double *ridge = malloc(sizeof(double) * n), *R = malloc(sizeof(double) * n);
+    for (size_t i = 0; i < n; i++) ridge[i] = skel[i] ? dt[i] : 0.0;
+    gv3_maxfilter(ridge, w, h, 15, R);
+    float *bf = malloc(sizeof(float) * n), *bj = malloc(sizeof(float) * n);
+    for (size_t i = 0; i < n; i++) bf[i] = branch[i] ? 1.0f : 0.0f;
+    gv3_gauss(bf, w, h, 6.0, bj);
+    float bmax = 0;
+    for (size_t i = 0; i < n; i++) if (bj[i] > bmax) bmax = bj[i];
+    double bden = bmax > 1e-6f ? bmax : 1e-6;
+    for (size_t i = 0; i < n; i++) {
+        double a = alpha[i];
+        double t = g[i] / end_len; if (t < 0) t = 0; if (t > 1) t = 1;
+        t = t * t * (3 - 2 * t);
+        double scale = base * (end_min / base + (1 - end_min / base) * t);
+        double Rl = R[i] > 1.0 ? R[i] : 1.0;
+        double bjn = bj[i] / bden;
+        double bjc = bjn * 3; if (bjc > 1) bjc = 1; if (bjc < 0) bjc = 0;
+        scale = scale * (1 + corner_gain * bjc);
+        double floor_scale = min_half / Rl; if (floor_scale > 1.0) floor_scale = 1.0;
+        if (floor_scale > scale) scale = floor_scale;
+        double inside = dt[i] - Rl * (1 - scale);
+        double cov = inside + 0.5; if (cov < 0) cov = 0; if (cov > 1) cov = 1;
+        double fa = alpha_floor + (1 - alpha_floor) * t;
+        double o = a * cov * fa;
+        if (o > 255) o = 255; if (o < 0) o = 0;
+        out[i] = (uint8_t)o;
+    }
+    free(mask); free(skel); free(dt); free(ends); free(branch); free(g); free(c);
+    free(ridge); free(R); free(bf); free(bj);
+}
+

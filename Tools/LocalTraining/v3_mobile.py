@@ -42,7 +42,7 @@ def compare(r, model, out):
     x = repair(sample(r, 768)[0])
     p = predict(model, x).numpy()
     raw = render(p, src.size, x[6].numpy())
-    axes, final = protected(raw, info["faces"], x[7].numpy())
+    axes, final = protected(raw, info["faces"], x[7].numpy(), x.numpy())
     d = Image.open(PREV/"透明"/(name+".png"))
     (out/"透明").mkdir(exist_ok=True, parents=True)
     final.save(out/"透明"/(name+".png"))

@@ -16,20 +16,22 @@
 		6CD822F529DAC93B92528D84 /* Geometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9108315F44F78C64DBCF12F /* Geometry.swift */; };
 		80CAA1F2023C3A76F540C507 /* GuideV3.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A115203D3281D322E1306C /* GuideV3.swift */; };
 		8DAEC0793AF11D70D184072A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F18EFEDFAA2FD233FBBF8F1A /* Assets.xcassets */; };
+		93C13DEE5D026F3A73FF12B2 /* CameraUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 269507A98322B3BA880D7A7B /* CameraUI.swift */; };
 		B044E05F37CFD9BDB2866754 /* GuideOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5784A860A134718EE9684A7 /* GuideOverlay.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		0A29578A8BB1440CFC2B12F2 /* GuideV3Kernels.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = GuideV3Kernels.c; sourceTree = "<group>"; };
 		0F5128C9EA32594A8F941728 /* Share.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Share.swift; sourceTree = "<group>"; };
-		86D0FBF8D0E8831574DE0E1C /* GuideNetV3.mlpackage */ = {isa = PBXFileReference; path = GuideNetV3.mlpackage; sourceTree = "<group>"; };
+		269507A98322B3BA880D7A7B /* CameraUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraUI.swift; sourceTree = "<group>"; };
+		86D0FBF8D0E8831574DE0E1C /* GuideNetV3.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = GuideNetV3.mlpackage; sourceTree = "<group>"; };
 		8F9A9954D00BEDA125BE470D /* CameraApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraApp.swift; sourceTree = "<group>"; };
 		A5784A860A134718EE9684A7 /* GuideOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideOverlay.swift; sourceTree = "<group>"; };
 		AE91599FB48977D65248C712 /* Frames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Frames.swift; sourceTree = "<group>"; };
 		B8A115203D3281D322E1306C /* GuideV3.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideV3.swift; sourceTree = "<group>"; };
 		BC81295A7B214E8C2BF95465 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		C9108315F44F78C64DBCF12F /* Geometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Geometry.swift; sourceTree = "<group>"; };
-		CF8CD6787A559B870C873F20 /* Camera.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Camera.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CF8CD6787A559B870C873F20 /* Camera.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Camera.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F18EFEDFAA2FD233FBBF8F1A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F3EB2AFD348AD64E1AD56F96 /* ReferenceGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceGuide.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -68,6 +70,7 @@
 			children = (
 				F18EFEDFAA2FD233FBBF8F1A /* Assets.xcassets */,
 				8F9A9954D00BEDA125BE470D /* CameraApp.swift */,
+				269507A98322B3BA880D7A7B /* CameraUI.swift */,
 				86D0FBF8D0E8831574DE0E1C /* GuideNetV3.mlpackage */,
 				A5784A860A134718EE9684A7 /* GuideOverlay.swift */,
 				B8A115203D3281D322E1306C /* GuideV3.swift */,
@@ -107,8 +110,6 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
-				TargetAttributes = {
-				};
 			};
 			buildConfigurationList = CBFB7B5B4A970B9D146DCDA0 /* Build configuration list for PBXProject "Camera" */;
 			developmentRegion = en;
@@ -146,6 +147,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5B678850526BE37DE5029672 /* CameraApp.swift in Sources */,
+				93C13DEE5D026F3A73FF12B2 /* CameraUI.swift in Sources */,
 				02E94BC0E6BF66444C04EFE0 /* Frames.swift in Sources */,
 				6CD822F529DAC93B92528D84 /* Geometry.swift in Sources */,
 				088468BF3D5D900A40EF7E5A /* GuideNetV3.mlpackage in Sources */,
@@ -289,7 +291,6 @@
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "查找附近的另一台手机，核对号码后共享取景画面。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "需要把拍好的照片保存到相册。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -314,7 +315,6 @@
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "查找附近的另一台手机，核对号码后共享取景画面。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "需要把拍好的照片保存到相册。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

@@ -22,7 +22,7 @@ targets:
         NSPhotoLibraryAddUsageDescription: 将摄影师拍摄的照片保存到本机相册。
         NSLocalNetworkUsageDescription: 查找附近的另一台手机，核对号码后共享取景画面。
         NSBonjourServices: ['_pose-view._tcp', '_pose-view._udp']
-        UILaunchScreen: {}
+        UILaunchScreen: {UIImageName: LaunchIcon, UIColorName: LaunchBackground, UIImageRespectsSafeAreaInsets: false}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     settings:
       base:

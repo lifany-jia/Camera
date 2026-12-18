@@ -1,6 +1,6 @@
 """比较 Swift 端 GuideV3（Camera/GuideV3.swift）与 Python 局部抑制方案的透明线稿。
 
-只读取开发集与 EXTRA；盲测组不在 dev+EXTRA 中。先运行 Tools/GuideStudy/V3Check 生成 B/D 两组 PNG。
+只读取开发集与 EXTRA；盲测组不在 dev+EXTRA 中。先运行 v3_texture.py（输出在 RESULTS，默认 .round/v3_texture）和 Tools/GuideStudy/V3Check 生成 B/D 两组 PNG。
 用法：python v3_ios_check.py <V3Check 输出目录>
 """
 import json
@@ -11,9 +11,10 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import maximum_filter
 
-from guide_v3 import OUT, dev
+from guide_v3 import dev
 from v3_preview import EXTRA, sources, board, centers
 from round_field import stats
+from v3_texture import RESULTS
 
 
 def agree(a, b):
@@ -41,7 +42,7 @@ if __name__ == "__main__":
     for r in dev+EXTRA:
         name = r["id"]
         src, ref, info = sources(r)
-        py = Image.open(OUT/"局部抑制"/"透明"/(name+".png")).convert("RGBA")
+        py = Image.open(RESULTS/"局部抑制"/"透明"/(name+".png")).convert("RGBA")
         b, d = [Image.open(swift/k/(name+".png")).convert("RGBA") for k in "BD"]
         assert b.size == py.size == d.size, name
         row = dict(render=agree(py, b), end_to_end=agree(py, d))

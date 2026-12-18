@@ -24,17 +24,58 @@ final class SharedFrames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     private var latest: (buffer: CVPixelBuffer, stamp: CMTime)?
     private var lastEncoded: CMTime?
 
-    @MainActor func configure(angle: CGFloat, guide: ReferenceGuide?) {
-        let aspect = guide.map { CGFloat($0.image.width) / CGFloat($0.image.height) }
+    /// 生成共享画面上的线稿层（透明底，尺寸为 size）。overlayLayer 同时供离线检查使用。
+    /// placement：线稿基准矩形在画布中的归一化位置；transform：绕基准矩形中心的缩放、旋转，
+    /// 位移为相对画布宽高的比例。
+    @MainActor static func overlayLayer(size: CGSize, guide: ReferenceGuide?, erased: [EraseStroke],
+                                        placement: CGRect?, transform: LineTransform) -> CGImage? {
+        var layer: CGImage?
+        if let guide {
+            let place = placement ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+            let lw = max(1, place.width * size.width), lh = max(1, place.height * size.height)
+            if let part = ImageRenderer(content: GuideOverlay(guide: guide, erased: erased).frame(width: lw, height: lh)).cgImage {
+                let full = place == CGRect(x: 0, y: 0, width: 1, height: 1)
+                if full && transform.isIdentity {
+                    layer = part
+                } else if let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height),
+                                              bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    // CGContext 原点在左下，归一化矩形的 y 从上往下。
+                    let rect = CGRect(x: place.minX * size.width, y: (1 - place.maxY) * size.height, width: lw, height: lh)
+                    if transform.isIdentity {
+                        ctx.draw(part, in: rect)
+                    } else {
+                        // transform.offset 是相对画布宽高的比例。
+                        let cx = rect.midX + transform.offset.width * size.width
+                        let cy = rect.midY - transform.offset.height * size.height
+                        ctx.translateBy(x: cx, y: cy)
+                        // CGContext 的 y 轴向上，顺时针为正需要取负。
+                        ctx.rotate(by: -transform.rotation)
+                        ctx.scaleBy(x: transform.scale, y: transform.scale)
+                        ctx.draw(part, in: CGRect(x: -lw / 2, y: -lh / 2, width: lw, height: lh))
+                    }
+                    layer = ctx.makeImage()
+                }
+            }
+        }
+        return layer
+    }
+
+    /// canvasRatio：画布宽高比（nil 时沿用线稿/默认比例）；placement：线稿在画布中的归一化矩形
+    /// （nil 为铺满）。手动调整画布比例或拖动线稿后，观看端看到的画面比例和线稿位置与摄影师一致。
+    @MainActor func configure(angle: CGFloat, guide: ReferenceGuide?, erased: [EraseStroke] = [],
+                              canvasRatio: CGFloat? = nil, placement: CGRect? = nil,
+                              transform: LineTransform = .identity) {
+        let aspect = canvasRatio ?? guide.map { CGFloat($0.image.width) / CGFloat($0.image.height) }
             ?? (angle == 0 || angle == 180 ? 4.0 / 3 : 0.75)
         let size = ShareGeometry.size(aspect)
-        let layer = guide.flatMap {
-            ImageRenderer(content: GuideOverlay(guide: $0).frame(width: size.width, height: size.height)).cgImage
-        }
+        let layer = Self.overlayLayer(size: size, guide: guide, erased: erased, placement: placement, transform: transform)
+        let result = layer
         queue.async {
             self.ratio = aspect
             self.rotation = angle == 90 ? .right : angle == 180 ? .down : angle == 270 ? .left : .up
-            self.overlay = layer.map { CIImage(cgImage: $0) }
+            self.overlay = result.map { CIImage(cgImage: $0) }
         }
     }
 

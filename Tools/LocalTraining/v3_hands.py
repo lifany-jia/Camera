@@ -327,7 +327,7 @@ def run_eval():
                 t = time.monotonic()
                 layers["F+1152g"], _ = hires(net, r, info, base, guard, 1152, limit=True)
                 timing.setdefault("F+1152g", []).append(time.monotonic()-t)
-        final = {k: protected(v, info["faces"], feats[7].numpy())[1] for k, v in layers.items()}
+        final = {k: protected(v, info["faces"], feats[7].numpy(), feats.numpy())[1] for k, v in layers.items()}
         for k, im in final.items():
             # 全部变体只存本地缓存；样张目录只放 CHOICE 的透明图，避免重复大文件入库。
             folder = LAYERS/k

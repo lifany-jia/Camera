@@ -14,6 +14,7 @@
 		5BC55E041CE8031B23CCB095 /* GuideNetV3.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 3B2186A6D4F94C7942883542 /* GuideNetV3.mlpackage */; };
 		5E9969E4B71F1C065DF241B0 /* GuideOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DE965F304F6A3FC34A11676 /* GuideOverlay.swift */; };
 		7AED57B41C0B4F511932DF37 /* Frames.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE960956686D68D37C3ABE85 /* Frames.swift */; };
+		BF9FC5F11AD381AD9BD95A39 /* CameraUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 921192D1B87F568540CE478F /* CameraUI.swift */; };
 		D05E0FD1C22255F63EDCDC3C /* CameraApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BAE6994034ECE94C300E90F /* CameraApp.swift */; };
 		D7D9E01B6E8191E3F2E1D1C6 /* Share.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86E2FF116056BCB1B6C937EF /* Share.swift */; };
 		E76BD16E799772003BC6E682 /* Geometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBBAF0B113BD88E8B3CDB511 /* Geometry.swift */; };
@@ -25,6 +26,7 @@
 		3FDAE81E93128DD0C0AAE11B /* GuideV3.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideV3.swift; sourceTree = "<group>"; };
 		86E2FF116056BCB1B6C937EF /* Share.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Share.swift; sourceTree = "<group>"; };
 		8DE965F304F6A3FC34A11676 /* GuideOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideOverlay.swift; sourceTree = "<group>"; };
+		921192D1B87F568540CE478F /* CameraUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraUI.swift; sourceTree = "<group>"; };
 		96B812D24B877DF65F990BFF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A545F3DBF0DC4365351D42A9 /* ReferenceGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceGuide.swift; sourceTree = "<group>"; };
 		C459CE5C65FD9DBD869BCD6C /* SharedPreview.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SharedPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -39,6 +41,7 @@
 			children = (
 				96B812D24B877DF65F990BFF /* Assets.xcassets */,
 				2BAE6994034ECE94C300E90F /* CameraApp.swift */,
+				921192D1B87F568540CE478F /* CameraUI.swift */,
 				3B2186A6D4F94C7942883542 /* GuideNetV3.mlpackage */,
 				8DE965F304F6A3FC34A11676 /* GuideOverlay.swift */,
 				3FDAE81E93128DD0C0AAE11B /* GuideV3.swift */,
@@ -136,6 +139,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D05E0FD1C22255F63EDCDC3C /* CameraApp.swift in Sources */,
+				BF9FC5F11AD381AD9BD95A39 /* CameraUI.swift in Sources */,
 				7AED57B41C0B4F511932DF37 /* Frames.swift in Sources */,
 				E76BD16E799772003BC6E682 /* Geometry.swift in Sources */,
 				5BC55E041CE8031B23CCB095 /* GuideNetV3.mlpackage in Sources */,
