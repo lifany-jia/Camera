@@ -1,5 +1,16 @@
 # 提交日志
 
+## 修复镜头切换失败状态未回滚与切后台手势残留
+
+改动（主工程 Camera；SharedPreview 共用 Camera 源文件，同步生效）：
+- 镜头切换状态一致性（`RearCamera.flip`，`Camera/CameraApp.swift`）：不再在切换前提前修改 `front` 和 `position`，改为在会话队列确认输入切换成功并提交配置后再更新 `position` 与主线程的 `front`；避免获取设备失败、输入未就绪或 `canAddInput` 失败后镜头状态与拍照镜像逻辑反转，也保证 `Preview.updateUIView` 在新连接建立后再刷新方向。
+- 非活跃状态与关闭橡皮擦时的手势状态清理（`Viewfinder`，`Camera/CameraApp.swift`）：离开活跃态（切后台、锁屏、来电或控制中心打断）时重置未完成的橡皮擦笔迹 `stroke`、光标圆圈 `eraserPoint`、大小预览任务 `previewTask` / `sliderActive` / `sizePreview` 及线稿编辑手势基态 `gestureBase` / `snapEngaged`，避免回到前台后屏幕残留圆圈或下一次擦除连成误划直线；关闭橡皮擦时同步清理上述临时状态。
+
+验证：
+- 主工程 `Camera` 与 `Tools/SharedPreview/SharedPreview` 命令行无签名 iOS 编译（`CODE_SIGNING_ALLOWED=NO`）均通过，无新增警告。
+- `sh Tools/SharedPreview/run_checks.sh` 通过（20 组画幅裁切、7 组帧编解码与两轮本机 MultipeerConnectivity 回环均通过；仓库不含未公开示例图，自动跳过变换后擦除检查）。
+- 待真机验证：连续切换前后镜头后的预览方向与成片镜像，以及拖动橡皮擦/调节滑块/编辑线稿中途切后台再返回时的状态恢复。
+
 ## 展开功能行时取景框圆角闪成直角
 
 用户反馈（26ff80c）：点击线稿模式按钮展开其他按钮时，圆角取景框会先突然变成直角，再变回圆角，每次点击都这样。

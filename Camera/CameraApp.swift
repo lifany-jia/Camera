@@ -90,6 +90,26 @@ struct Viewfinder: View {
         gestureBase = nil
         snapEngaged = false
     }
+
+    private func clearEraserInteraction() {
+        stroke = nil
+        eraserPoint = nil
+        previewTask?.cancel()
+        previewTask = nil
+        sliderActive = false
+        sizePreview = false
+    }
+
+    private func handlePhaseChange() {
+        if phase != .active {
+            comparing = false
+            clearEraserInteraction()
+            gestureBase = nil
+            snapEngaged = false
+        }
+        // 后台或锁屏后系统会断开近场连接，这里主动断开并清空观看端画面，避免停在旧帧上。
+        if phase == .background { link.suspend("已进入后台或锁屏，共享已断开。回到前台后请重新连接。") }
+    }
     private var demo: Bool {
         #if DEBUG
         return UIDemo.active
@@ -143,11 +163,7 @@ struct Viewfinder: View {
             if phase == .active { await camera.activate() }
             else { camera.stop() }
         }
-        .onChange(of: phase) {
-            if phase != .active { comparing = false }
-            // 后台或锁屏后系统会断开近场连接，这里主动断开并清空观看端画面，避免停在旧帧上。
-            if phase == .background { link.suspend("已进入后台或锁屏，共享已断开。回到前台后请重新连接。") }
-        }
+        .onChange(of: phase) { handlePhaseChange() }
     }
 
     @MainActor private func loadSelection() async {
@@ -180,6 +196,7 @@ struct Viewfinder: View {
         .task { await demoSetup() }
         #endif
         .task(id: selection) { await loadSelection() }
+        .onChange(of: erasing) { if !erasing { clearEraserInteraction() } }
     }
 
 
@@ -1062,27 +1079,38 @@ final class RearCamera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegat
         }
     }
 
-    /// 切换前后镜头。拍照进行中不切换。
+    /// 切换前后镜头。拍照进行中不切换，实际切换成功后再更新 position 与 front，避免失败后镜头状态与镜像反转。
     @MainActor func flip() {
         guard !busy else { return }
-        let next: AVCaptureDevice.Position = front ? .back : .front
-        front = next == .front
         queue.async { [self] in
-            position = next
-            guard !capturing, !session.inputs.isEmpty,
-                  let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: next),
-                  let input = try? AVCaptureDeviceInput(device: device) else { return }
+            guard !capturing, !session.inputs.isEmpty else { return }
+            let next: AVCaptureDevice.Position = position == .front ? .back : .front
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: next),
+                  let input = try? AVCaptureDeviceInput(device: device) else {
+                DispatchQueue.main.async { self.message = "无法切换镜头" }
+                return
+            }
             session.beginConfiguration()
             let old = session.inputs
             old.forEach { session.removeInput($0) }
+            let switched: Bool
             if session.canAddInput(input) {
                 session.addInput(input)
+                position = next
+                switched = true
             } else {
                 old.forEach { if session.canAddInput($0) { session.addInput($0) } }
-                DispatchQueue.main.async { self.front = !self.front; self.message = "无法切换镜头" }
+                switched = false
             }
             session.commitConfiguration()
             normalizeStream()
+            DispatchQueue.main.async {
+                if switched {
+                    self.front = next == .front
+                } else {
+                    self.message = "无法切换镜头"
+                }
+            }
         }
     }
 
